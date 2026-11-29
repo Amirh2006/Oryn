@@ -6,9 +6,12 @@ import (
 	"time"
 
 	"github.com/Amirh2006/Oryn/backend/internal/adapter"
+	"github.com/Amirh2006/Oryn/backend/internal/adapter/cloudflare"
 	"github.com/Amirh2006/Oryn/backend/internal/adapter/tmdb"
 	"github.com/Amirh2006/Oryn/backend/internal/config"
 	"github.com/Amirh2006/Oryn/backend/internal/domain"
+	"github.com/Amirh2006/Oryn/backend/internal/platform/ai/agent"
+	"github.com/Amirh2006/Oryn/backend/internal/platform/ai/tools"
 	"github.com/Amirh2006/Oryn/backend/internal/platform/logger"
 	"github.com/Amirh2006/Oryn/backend/internal/platform/resilience"
 	"github.com/Amirh2006/Oryn/backend/internal/platform/security"
@@ -62,21 +65,18 @@ func main() {
 	prefRepo := postgres.NewPreferencesRepo(postgresDB)
 	libraryRepo := postgres.NewLibraryRepo(postgresDB)
 
-	// 6. Initialize Use Cases & Handlers
-	authUsecase := usecase.NewAuthUsecase(userRepo, tokenRepo, prefRepo, jwtManager)
-	authHandler := handlers.NewAuthHandler(authUsecase, cfg.Auth)
+	convRepo := postgres.NewConversationRepo(postgresDB)
+	memoryRepo := postgres.NewMemoryRepo(postgresDB)
+	usageRepo := postgres.NewAIUsageRepo(postgresDB)
 
-	libraryUsecase := usecase.NewLibraryUsecase(libraryRepo, prefRepo)
-	libraryHandler := handlers.NewLibraryHandler(libraryUsecase)
-
-	// 7. Initialize MediaProvider (TMDB with Circuit Breaker and Redis Caching)
-	cb := resilience.NewCircuitBreaker(resilience.CircuitBreakerConfig{
+	// 6. Initialize MediaProvider (TMDB with Circuit Breaker and Redis Caching)
+	tmdbCB := resilience.NewCircuitBreaker(resilience.CircuitBreakerConfig{
 		MaxFailures:       5,
 		ResetTimeout:      30 * time.Second,
 		HalfOpenSuccesses: 2,
 	})
 
-	tmdbClient, err := tmdb.NewClient(cfg.TMDB, cb)
+	tmdbClient, err := tmdb.NewClient(cfg.TMDB, tmdbCB)
 	if err != nil {
 		slog.Error("Failed to initialize TMDB client", slog.String("error", err.Error()))
 		os.Exit(1)
@@ -86,17 +86,40 @@ func main() {
 	mediaUsecase := usecase.NewMediaUsecase(mediaProvider)
 	mediaHandler := handlers.NewMediaHandler(mediaUsecase)
 
-	// 8. Initialize HTTP router
+	// 7. Initialize Cloudflare Workers AI & Agent Harness
+	cfCB := resilience.NewCircuitBreaker(resilience.CircuitBreakerConfig{
+		MaxFailures:       5,
+		ResetTimeout:      30 * time.Second,
+		HalfOpenSuccesses: 2,
+	})
+	modelRouter := cloudflare.NewModelRouter(cfg.Cloudflare)
+	cfClient := cloudflare.NewClient(cfg.Cloudflare, cfCB, modelRouter)
+
+	toolRegistry := tools.BuildDefaultTools(mediaProvider, libraryRepo, prefRepo)
+	aiAgent := agent.NewAgent(cfClient, toolRegistry)
+
+	// 8. Initialize Use Cases & Handlers
+	authUsecase := usecase.NewAuthUsecase(userRepo, tokenRepo, prefRepo, jwtManager)
+	authHandler := handlers.NewAuthHandler(authUsecase, cfg.Auth)
+
+	libraryUsecase := usecase.NewLibraryUsecase(libraryRepo, prefRepo)
+	libraryHandler := handlers.NewLibraryHandler(libraryUsecase)
+
+	aiUsecase := usecase.NewAIUsecase(aiAgent, cfClient, convRepo, memoryRepo, usageRepo, cfg.Cloudflare)
+	aiHandler := handlers.NewAIHandler(aiUsecase)
+
+	// 9. Initialize HTTP router
 	router := http.SetupRouter(&http.RouterConfig{
 		Config:         cfg,
 		HealthHandler:  healthHandler,
 		MediaHandler:   mediaHandler,
 		AuthHandler:    authHandler,
 		LibraryHandler: libraryHandler,
+		AIHandler:      aiHandler,
 		JWTManager:     jwtManager,
 	})
 
-	// 9. Initialize and run server with graceful shutdown
+	// 10. Initialize and run server with graceful shutdown
 	srv := server.New(cfg, router)
 	if err := srv.Run(); err != nil {
 		slog.Error("Server terminated unexpectedly", slog.String("error", err.Error()))

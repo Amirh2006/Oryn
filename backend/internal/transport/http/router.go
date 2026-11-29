@@ -15,6 +15,7 @@ type RouterConfig struct {
 	MediaHandler   *handlers.MediaHandler
 	AuthHandler    *handlers.AuthHandler
 	LibraryHandler *handlers.LibraryHandler
+	AIHandler      *handlers.AIHandler
 	JWTManager     *security.JWTManager
 }
 
@@ -102,6 +103,28 @@ func SetupRouter(cfg *RouterConfig) *gin.Engine {
 				library.POST("/collections/:id/items", cfg.LibraryHandler.AddCollectionItem)
 				library.DELETE("/collections/:id/items/:itemId", cfg.LibraryHandler.RemoveCollectionItem)
 				library.PATCH("/collections/:id/items/:itemId/status", cfg.LibraryHandler.UpdateWatchStatus)
+			}
+		}
+
+		// AI Assistant Endpoints
+		if cfg.AIHandler != nil {
+			ai := apiV1.Group("/ai")
+			{
+				if cfg.JWTManager != nil {
+					// Chat streaming with optional auth
+					ai.POST("/chat", middleware.OptionalAuth(cfg.JWTManager), cfg.AIHandler.ChatStream)
+
+					// Authenticated conversation history, transparent memory, and daily usage
+					authRequired := middleware.Auth(cfg.JWTManager)
+					ai.GET("/conversations", authRequired, cfg.AIHandler.GetConversations)
+					ai.GET("/conversations/:id", authRequired, cfg.AIHandler.GetConversationDetails)
+					ai.DELETE("/conversations/:id", authRequired, cfg.AIHandler.DeleteConversation)
+					ai.GET("/memory", authRequired, cfg.AIHandler.GetMemory)
+					ai.DELETE("/memory/:id", authRequired, cfg.AIHandler.DeleteMemory)
+					ai.GET("/usage", authRequired, cfg.AIHandler.GetUsage)
+				} else {
+					ai.POST("/chat", cfg.AIHandler.ChatStream)
+				}
 			}
 		}
 	}
