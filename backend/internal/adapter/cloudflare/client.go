@@ -96,6 +96,11 @@ type Client struct {
 	Router         ModelRouter
 }
 
+// SetBaseURL overrides the base URL (primarily for testing and mock servers)
+func (c *Client) SetBaseURL(url string) {
+	c.baseURL = url
+}
+
 func NewClient(cfg config.CloudflareConfig, cb *resilience.CircuitBreaker, router ModelRouter) *Client {
 	return &Client{
 		accountID:      cfg.AccountID,
